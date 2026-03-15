@@ -237,11 +237,46 @@ func processAggregatedMessage(
 				return
 			}
 
-			newPersona, _ := wfResp.Data.Outputs["persona"].(string)
-			newMetaMap, _ := wfResp.Data.Outputs["structured_metadata"].(map[string]interface{})
+			if wfResp.Data.Status != "succeeded" {
+				slog.Error("dify workflow (analyze) did not succeed",
+					"status", wfResp.Data.Status,
+					"error", wfResp.Data.Error,
+					"sender_id", msg.SenderID,
+				)
+				return
+			}
 
-			if newPersona != "" || len(newMetaMap) > 0 {
-				if err := profileRepo.Upsert(ctx, msg.SenderID, newPersona, newMetaMap); err != nil {
+			resultRaw, _ := wfResp.Data.Outputs["result"].(string)
+			if resultRaw == "" {
+				slog.Warn("analyze returned empty result", "sender_id", msg.SenderID)
+				return
+			}
+
+			var parsed struct {
+				IsValid        bool                   `json:"is_valid"`
+				PersonaSummary string                 `json:"persona_summary"`
+				MetaData       map[string]interface{} `json:"meta_data"`
+				Confidence     float64                `json:"confidence"`
+				Error          string                 `json:"error"`
+			}
+			if err := json.Unmarshal([]byte(resultRaw), &parsed); err != nil {
+				slog.Error("failed to parse analyze result", "error", err, "sender_id", msg.SenderID)
+				return
+			}
+
+			if !parsed.IsValid {
+				slog.Warn("analyze result invalid", "error", parsed.Error, "sender_id", msg.SenderID)
+				return
+			}
+
+			slog.Info("analyze result parsed",
+				"sender_id", msg.SenderID,
+				"confidence", parsed.Confidence,
+				"meta_fields", len(parsed.MetaData),
+			)
+
+			if parsed.PersonaSummary != "" || len(parsed.MetaData) > 0 {
+				if err := profileRepo.Upsert(ctx, msg.SenderID, parsed.PersonaSummary, parsed.MetaData); err != nil {
 					slog.Error("persona upsert failed", "error", err, "sender_id", msg.SenderID)
 				} else {
 					slog.Info("profile updated from analyze", "sender_id", msg.SenderID)
