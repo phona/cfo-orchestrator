@@ -1,0 +1,29 @@
+services:
+  postgres:
+    image: postgres:15-alpine
+    environment:
+      POSTGRES_USER: cfo
+      POSTGRES_PASSWORD: cfo
+      POSTGRES_DB: cfo_orchestrator
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./migrations:/docker-entrypoint-initdb.d
+
+  app:
+    build: .
+    ports:
+      - "8080:8080"
+    env_file:
+      - .env
+    depends_on:
+      - postgres
+    extra_hosts:
+      - "dify.hitosea.site:103.63.139.29"
+      - "chat.hitosea.site:103.63.139.29"
+    volumes:
+      - ./data:/app/data
+
+volumes:
+  pgdata:

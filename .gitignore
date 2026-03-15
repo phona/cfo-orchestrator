@@ -1,0 +1,15 @@
+data/media/*
+!data/media/.gitkeep
+.env
+vendor/
+bin/
+/server
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+tmp/
+bin/
