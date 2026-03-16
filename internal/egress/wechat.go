@@ -9,7 +9,13 @@ import (
 	"net/http"
 )
 
-// WechatSender sends messages to WeChat users.
+// WechatEgress is the interface for sending messages to WeChat.
+type WechatEgress interface {
+	Send(ctx context.Context, userID, message string) error
+}
+
+// WechatSender sends messages to WeChat users via HTTP (legacy).
+// Implements WechatEgress.
 type WechatSender struct {
 	BaseURL    string
 	Token      string

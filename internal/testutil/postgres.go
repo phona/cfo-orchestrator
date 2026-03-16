@@ -51,22 +51,36 @@ func StartPostgres(t *testing.T) *pgxpool.Pool {
 	})
 
 	// Run migrations.
-	migrationSQL := readMigration(t)
-	if _, err := pool.Exec(ctx, migrationSQL); err != nil {
-		t.Fatalf("postgres: run migration: %v", err)
+	for _, sql := range readMigrations(t) {
+		if _, err := pool.Exec(ctx, sql); err != nil {
+			t.Fatalf("postgres: run migration: %v", err)
+		}
 	}
 
 	return pool
 }
 
-func readMigration(t *testing.T) string {
+func readMigrations(t *testing.T) []string {
 	t.Helper()
 	// Resolve path relative to this source file.
 	_, thisFile, _, _ := runtime.Caller(0)
-	migrationPath := filepath.Join(filepath.Dir(thisFile), "..", "..", "migrations", "001_create_user_profiles.sql")
-	data, err := os.ReadFile(migrationPath)
+	migrationsDir := filepath.Join(filepath.Dir(thisFile), "..", "..", "migrations")
+
+	entries, err := os.ReadDir(migrationsDir)
 	if err != nil {
-		t.Fatalf("postgres: read migration: %v", err)
+		t.Fatalf("postgres: read migrations dir: %v", err)
 	}
-	return string(data)
+
+	var sqls []string
+	for _, e := range entries {
+		if e.IsDir() || filepath.Ext(e.Name()) != ".sql" {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(migrationsDir, e.Name()))
+		if err != nil {
+			t.Fatalf("postgres: read migration %s: %v", e.Name(), err)
+		}
+		sqls = append(sqls, string(data))
+	}
+	return sqls
 }

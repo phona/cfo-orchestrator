@@ -49,6 +49,63 @@ func TestChatwootSend_ServerError(t *testing.T) {
 	assert.Contains(t, err.Error(), "status 500")
 }
 
+func TestChatwootGetMessages_Success(t *testing.T) {
+	wmClient, baseURL := testutil.StartWireMock(t)
+
+	wmClient.StubFor(wiremock.Get(wiremock.URLPathEqualTo("/api/v1/accounts/1/conversations/conv123/messages")).
+		WithQueryParam("after", wiremock.EqualTo("50")).
+		WithHeader("api_access_token", wiremock.EqualTo("cw-token")).
+		WillReturnResponse(
+			wiremock.NewResponse().
+				WithStatus(http.StatusOK).
+				WithHeader("Content-Type", "application/json").
+				WithBody(`{"payload":[{"id":51,"content":"hello","message_type":0,"created_at":1700000000},{"id":52,"content":"bot reply","message_type":1,"created_at":1700000001}]}`),
+		))
+
+	sender := egress.NewChatwootSender(baseURL, "cw-token", "1")
+	msgs, err := sender.GetMessages(context.Background(), "conv123", 50)
+	require.NoError(t, err)
+	require.Len(t, msgs, 2)
+	assert.Equal(t, int64(51), msgs[0].ID)
+	assert.Equal(t, "hello", msgs[0].Content)
+	assert.Equal(t, 0, msgs[0].MessageType) // incoming
+	assert.Equal(t, int64(52), msgs[1].ID)
+	assert.Equal(t, 1, msgs[1].MessageType) // outgoing
+}
+
+func TestChatwootGetMessages_NoAfter(t *testing.T) {
+	wmClient, baseURL := testutil.StartWireMock(t)
+
+	wmClient.StubFor(wiremock.Get(wiremock.URLPathEqualTo("/api/v1/accounts/1/conversations/conv123/messages")).
+		WillReturnResponse(
+			wiremock.NewResponse().
+				WithStatus(http.StatusOK).
+				WithHeader("Content-Type", "application/json").
+				WithBody(`{"payload":[]}`),
+		))
+
+	sender := egress.NewChatwootSender(baseURL, "cw-token", "1")
+	msgs, err := sender.GetMessages(context.Background(), "conv123", 0)
+	require.NoError(t, err)
+	assert.Empty(t, msgs)
+}
+
+func TestChatwootGetMessages_ServerError(t *testing.T) {
+	wmClient, baseURL := testutil.StartWireMock(t)
+
+	wmClient.StubFor(wiremock.Get(wiremock.URLPathEqualTo("/api/v1/accounts/1/conversations/conv123/messages")).
+		WillReturnResponse(
+			wiremock.NewResponse().
+				WithStatus(http.StatusInternalServerError).
+				WithBody("server error"),
+		))
+
+	sender := egress.NewChatwootSender(baseURL, "cw-token", "1")
+	_, err := sender.GetMessages(context.Background(), "conv123", 0)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "status 500")
+}
+
 func TestChatwootSendWithAttachment_Success(t *testing.T) {
 	wmClient, baseURL := testutil.StartWireMock(t)
 

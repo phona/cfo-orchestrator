@@ -10,7 +10,16 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 )
+
+// ChatwootMessage represents a message returned by the Chatwoot messages API.
+type ChatwootMessage struct {
+	ID          int64  `json:"id"`
+	Content     string `json:"content"`
+	MessageType int    `json:"message_type"` // 0=incoming, 1=outgoing, 2=activity
+	CreatedAt   int64  `json:"created_at"`
+}
 
 // ChatwootSender sends messages to Chatwoot conversations.
 type ChatwootSender struct {
@@ -119,4 +128,40 @@ func (s *ChatwootSender) SendWithAttachment(ctx context.Context, conversationID,
 	}
 
 	return nil
+}
+
+// GetMessages fetches messages from a Chatwoot conversation after a given message ID.
+// Returns up to 100 messages in ascending order.
+func (s *ChatwootSender) GetMessages(ctx context.Context, conversationID string, afterID int64) ([]ChatwootMessage, error) {
+	url := fmt.Sprintf("%s/api/v1/accounts/%s/conversations/%s/messages",
+		s.BaseURL, s.AccountID, conversationID)
+	if afterID > 0 {
+		url += "?after=" + strconv.FormatInt(afterID, 10)
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, fmt.Errorf("chatwoot get messages: new request: %w", err)
+	}
+	req.Header.Set("api_access_token", s.Token)
+
+	resp, err := s.HTTPClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("chatwoot get messages: http do: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		respBody, _ := io.ReadAll(resp.Body)
+		return nil, fmt.Errorf("chatwoot get messages: status %d: %s", resp.StatusCode, string(respBody))
+	}
+
+	var result struct {
+		Payload []ChatwootMessage `json:"payload"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+		return nil, fmt.Errorf("chatwoot get messages: decode: %w", err)
+	}
+
+	return result.Payload, nil
 }

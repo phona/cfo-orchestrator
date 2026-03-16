@@ -1,0 +1,1 @@
+ALTER TABLE user_profiles ADD COLUMN IF NOT EXISTS analyzed_up_to BIGINT NOT NULL DEFAULT 0;
