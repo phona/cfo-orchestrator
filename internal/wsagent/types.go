@@ -1,6 +1,9 @@
 package wsagent
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"time"
+)
 
 // Envelope is the top-level WebSocket message format.
 type Envelope struct {
@@ -33,4 +36,30 @@ type IngestMessageData struct {
 	MsgType        string `json:"msg_type"`
 	Content        string `json:"content"`
 	Origin         string `json:"origin"`
+}
+
+// HeartbeatData is sent upstream by the agent periodically.
+type HeartbeatData struct {
+	AgentID        string  `json:"agent_id"`
+	Timestamp      float64 `json:"timestamp"`
+	State          string  `json:"state"`           // active, break, inactive, rate_limited, sending, idle, error, stopped
+	QueueSize      int     `json:"queue_size"`
+	HourlySent     int     `json:"hourly_sent"`
+	DailySent      int     `json:"daily_sent"`
+	LastSendTS     float64 `json:"last_send_ts"`
+	Uptime         float64 `json:"uptime"`
+	Error          string  `json:"error"`
+	DeferredCount  int     `json:"deferred_count"`
+	LifecycleState string  `json:"lifecycle_state,omitempty"`
+}
+
+// AgentStatus is the server-side health view of a connected agent.
+type AgentStatus struct {
+	AgentID         string    `json:"agent_id"`
+	Connected       bool      `json:"connected"`
+	RegisteredAt    time.Time `json:"registered_at"`
+	LastHeartbeatAt time.Time `json:"last_heartbeat_at"`
+	LastActivityAt  time.Time `json:"last_activity_at"`
+	Health          string    `json:"health"` // healthy, warning, stuck, offline
+	LastHeartbeat   *HeartbeatData `json:"last_heartbeat,omitempty"`
 }

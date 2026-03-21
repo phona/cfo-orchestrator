@@ -1,6 +1,7 @@
 package wsagent
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -15,6 +16,10 @@ const (
 	pongWait       = 60 * time.Second
 	pingPeriod     = 30 * time.Second
 	sendBufferSize = 256
+
+	// Health thresholds
+	heartbeatTimeout = 90 * time.Second  // no heartbeat → stuck
+	warningTimeout   = 60 * time.Second  // no heartbeat → warning
 )
 
 // AgentConn represents a connected WebSocket agent.
@@ -24,19 +29,32 @@ type AgentConn struct {
 	agentID string
 }
 
+// agentHealth tracks server-side health state for an agent.
+type agentHealth struct {
+	registeredAt    time.Time
+	lastHeartbeatAt time.Time
+	lastActivityAt  time.Time
+	lastHeartbeat   *HeartbeatData
+}
+
 // Hub manages connected WebSocket agents.
 type Hub struct {
-	mu    sync.RWMutex
-	conns map[string]*AgentConn
+	mu     sync.RWMutex
+	conns  map[string]*AgentConn
+	health map[string]*agentHealth
 
 	// OnMessage is called when an agent sends an upstream message.
 	OnMessage func(agentID string, env Envelope)
+
+	// OnStuck is called when an agent is detected as stuck. Optional.
+	OnStuck func(agentID string, status AgentStatus)
 }
 
 // NewHub creates a new Hub.
 func NewHub() *Hub {
 	return &Hub{
-		conns: make(map[string]*AgentConn),
+		conns:  make(map[string]*AgentConn),
+		health: make(map[string]*agentHealth),
 	}
 }
 
@@ -48,6 +66,7 @@ func (h *Hub) Register(agentID string, conn *websocket.Conn) {
 		agentID: agentID,
 	}
 
+	now := time.Now()
 	h.mu.Lock()
 	// Close existing connection for the same agent ID.
 	if old, ok := h.conns[agentID]; ok {
@@ -55,6 +74,11 @@ func (h *Hub) Register(agentID string, conn *websocket.Conn) {
 		old.conn.Close()
 	}
 	h.conns[agentID] = ac
+	h.health[agentID] = &agentHealth{
+		registeredAt:    now,
+		lastHeartbeatAt: now,
+		lastActivityAt:  now,
+	}
 	h.mu.Unlock()
 
 	slog.Info("agent registered", "agent_id", agentID)
@@ -70,9 +94,87 @@ func (h *Hub) Unregister(agentID string) {
 		ac.conn.Close()
 		delete(h.conns, agentID)
 	}
+	delete(h.health, agentID)
 	h.mu.Unlock()
 
 	slog.Info("agent unregistered", "agent_id", agentID)
+}
+
+// RecordHeartbeat updates health tracking for an agent.
+func (h *Hub) RecordHeartbeat(agentID string, hb *HeartbeatData) {
+	now := time.Now()
+	h.mu.Lock()
+	if ah, ok := h.health[agentID]; ok {
+		ah.lastHeartbeatAt = now
+		ah.lastHeartbeat = hb
+		if hb.State == "sending" || hb.State == "active" {
+			ah.lastActivityAt = now
+		}
+	}
+	h.mu.Unlock()
+}
+
+// AgentStatuses returns health status for all known agents.
+func (h *Hub) AgentStatuses() []AgentStatus {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+
+	now := time.Now()
+	statuses := make([]AgentStatus, 0, len(h.health))
+	for agentID, ah := range h.health {
+		_, connected := h.conns[agentID]
+		health := "healthy"
+		if !connected {
+			health = "offline"
+		} else {
+			sinceBeat := now.Sub(ah.lastHeartbeatAt)
+			if sinceBeat > heartbeatTimeout {
+				health = "stuck"
+			} else if sinceBeat > warningTimeout {
+				health = "warning"
+			} else if ah.lastHeartbeat != nil && ah.lastHeartbeat.Error != "" {
+				health = "warning"
+			}
+		}
+		statuses = append(statuses, AgentStatus{
+			AgentID:         agentID,
+			Connected:       connected,
+			RegisteredAt:    ah.registeredAt,
+			LastHeartbeatAt: ah.lastHeartbeatAt,
+			LastActivityAt:  ah.lastActivityAt,
+			Health:          health,
+			LastHeartbeat:   ah.lastHeartbeat,
+		})
+	}
+	return statuses
+}
+
+// DetectStuck runs periodically to detect unresponsive agents.
+// Call this in a background goroutine: go hub.DetectStuck(ctx)
+func (h *Hub) DetectStuck(ctx context.Context) {
+	ticker := time.NewTicker(heartbeatTimeout / 2)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			statuses := h.AgentStatuses()
+			for _, s := range statuses {
+				if s.Health == "stuck" {
+					slog.Warn("agent stuck detected",
+						"agent_id", s.AgentID,
+						"last_heartbeat", s.LastHeartbeatAt,
+						"since", time.Since(s.LastHeartbeatAt).Round(time.Second),
+					)
+					if h.OnStuck != nil {
+						h.OnStuck(s.AgentID, s)
+					}
+				}
+			}
+		}
+	}
 }
 
 // Send sends a message to a specific agent. Returns error if not connected.

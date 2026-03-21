@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -97,7 +98,8 @@ func main() {
 
 	// Wire agent hub: upstream messages from WebSocket go into the aggregator.
 	agentHub.OnMessage = func(agentID string, env wsagent.Envelope) {
-		if env.Type == "message" {
+		switch env.Type {
+		case "message":
 			var data wsagent.IngestMessageData
 			if err := json.Unmarshal(env.Data, &data); err != nil {
 				slog.Error("ws ingest parse error", "error", err, "agent_id", agentID)
@@ -112,8 +114,48 @@ func main() {
 			}
 			agg.Push(data.SenderID, data.Content, "", meta)
 			slog.Info("ws message ingested", "sender_id", data.SenderID, "agent_id", agentID)
+
+		case "heartbeat":
+			var hb wsagent.HeartbeatData
+			if err := json.Unmarshal(env.Data, &hb); err != nil {
+				slog.Error("ws heartbeat parse error", "error", err, "agent_id", agentID)
+				return
+			}
+			agentHub.RecordHeartbeat(agentID, &hb)
+			slog.Debug("heartbeat received", "agent_id", agentID, "state", hb.State)
 		}
 	}
+
+	// Stuck detection background goroutine — alert to Chatwoot + log
+	agentHub.OnStuck = func(agentID string, status wsagent.AgentStatus) {
+		slog.Error("ALERT: agent appears stuck, may need human intervention",
+			"agent_id", agentID,
+			"last_heartbeat", status.LastHeartbeatAt,
+			"last_activity", status.LastActivityAt,
+		)
+		if cfg.AlertConversationID != "" {
+			alertMsg := fmt.Sprintf(
+				"⚠️ Agent %s 疑似卡死\n状态: %s\n最后心跳: %s\n最后活跃: %s",
+				agentID,
+				status.Health,
+				status.LastHeartbeatAt.Format("15:04:05"),
+				status.LastActivityAt.Format("15:04:05"),
+			)
+			if status.LastHeartbeat != nil {
+				alertMsg += fmt.Sprintf(
+					"\n队列积压: %d\n错误: %s",
+					status.LastHeartbeat.QueueSize,
+					status.LastHeartbeat.Error,
+				)
+			}
+			alertCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			if err := chatwootSender.Send(alertCtx, cfg.AlertConversationID, alertMsg, "outgoing"); err != nil {
+				slog.Error("failed to send stuck alert to Chatwoot", "error", err)
+			}
+		}
+	}
+	go agentHub.DetectStuck(ctx)
 
 	// Gin router
 	r := gin.Default()
@@ -121,6 +163,24 @@ func main() {
 
 	r.GET("/healthz", func(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"status": "ok"})
+	})
+	r.GET("/healthz/agents", func(c *gin.Context) {
+		statuses := agentHub.AgentStatuses()
+		overall := "ok"
+		for _, s := range statuses {
+			if s.Health == "stuck" {
+				overall = "stuck"
+				break
+			}
+			if s.Health == "warning" || s.Health == "offline" {
+				overall = "degraded"
+			}
+		}
+		c.JSON(http.StatusOK, gin.H{
+			"status":          overall,
+			"connected_count": agentHub.ConnectedCount(),
+			"agents":          statuses,
+		})
 	})
 	r.POST("/v1/ingest/raw", ingestHandler.Handle)
 	r.GET("/ws/agent", agentHub.HandleWebSocket(cfg.WechatToken))

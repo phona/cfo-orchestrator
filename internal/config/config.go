@@ -15,10 +15,11 @@ type Config struct {
 	ChatwootBaseURL   string
 	ChatwootToken     string
 	ChatwootAccountID string
-	WechatBaseURL   string
-	WechatToken     string
-	DebounceWindow  time.Duration
-	DataDir         string
+	WechatBaseURL       string
+	WechatToken         string
+	DebounceWindow      time.Duration
+	DataDir             string
+	AlertConversationID string // Chatwoot conversation for agent health alerts (optional)
 }
 
 // Load reads configuration from environment variables.
@@ -60,7 +61,8 @@ func Load() (*Config, error) {
 		WechatBaseURL:   os.Getenv("WECHAT_BASE_URL"),
 		WechatToken:     os.Getenv("WECHAT_TOKEN"),
 		DebounceWindow:  debounce,
-		DataDir:         getEnv("DATA_DIR", "./data"),
+		DataDir:             getEnv("DATA_DIR", "./data"),
+		AlertConversationID: os.Getenv("ALERT_CONVERSATION_ID"),
 	}, nil
 }
 
